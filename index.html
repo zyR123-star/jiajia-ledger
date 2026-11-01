@@ -198,10 +198,15 @@
           </div>
         </div>
 
+        <div class="segmented stats-scope-filter" id="statsScopeFilter" aria-label="统计范围" hidden>
+          <button class="is-on" type="button" data-stats-scope="mine">我的</button>
+          <button type="button" data-stats-scope="both">双方</button>
+        </div>
+
         <section class="stats-overview">
           <div class="stats-donut" id="statsDonut">
             <div class="stats-donut-center">
-              <span>支出</span>
+              <span id="statsScopeLabel">我的支出</span>
               <strong id="statsTotal">¥0</strong>
             </div>
           </div>
@@ -291,7 +296,7 @@
               <img src="assets/jiajia-mascot.svg" alt="">
             </div>
             <div>
-              <strong>佳嘉记账 <span>v1.0.0</span></strong>
+              <strong>佳嘉记账 <span>v1.3.4</span></strong>
               <p>私密账单只有自己能看到；对方可见账单仅允许对方查看，不能修改。</p>
             </div>
           </div>

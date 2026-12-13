@@ -35,6 +35,28 @@
     income: INCOME_CATEGORIES
   };
   const ALL_CATEGORIES = [...EXPENSE_CATEGORIES, ...INCOME_CATEGORIES];
+  const CATEGORY_ALIASES = {
+    expense: {
+      food: "exp-food", meal: "exp-food", 餐饮: "exp-food", 吃饭: "exp-food",
+      transport: "exp-transport", traffic: "exp-transport", 交通: "exp-transport",
+      shopping: "exp-shopping", 购物: "exp-shopping",
+      daily: "exp-daily", 日用: "exp-daily",
+      entertainment: "exp-fun", fun: "exp-fun", 娱乐: "exp-fun",
+      study: "exp-study", education: "exp-study", 学习: "exp-study",
+      health: "exp-health", 健康: "exp-health",
+      rent: "exp-home", house: "exp-home", 房租: "exp-home",
+      gift: "exp-gift", 人情: "exp-gift",
+      other: "exp-other", 其他: "exp-other"
+    },
+    income: {
+      allowance: "inc-allowance", 生活费: "inc-allowance",
+      salary: "inc-salary", wage: "inc-salary", 工资: "inc-salary",
+      parttime: "inc-parttime", 兼职: "inc-parttime",
+      redpacket: "inc-gift", 红包: "inc-gift",
+      refund: "inc-refund", 退款: "inc-refund",
+      other: "inc-other", 其他: "inc-other"
+    }
+  };
   const ACCOUNTS = ["微信", "支付宝", "银行卡", "现金"];
   const PARTNER_LABEL = "多多";
 
@@ -326,7 +348,7 @@
       id: row.id,
       type: row.type,
       amount: Number(row.amount),
-      categoryId: row.category_id,
+      categoryId: resolveCategoryId(row.category_id, row.type),
       account: row.account,
       date: row.date,
       note: row.note || "",
@@ -335,6 +357,26 @@
       createdAt: row.created_at,
       updatedAt: row.updated_at
     };
+  }
+
+  function normalizeTransactionRecord(item) {
+    return {
+      ...item,
+      categoryId: resolveCategoryId(item.categoryId || item.category, item.type)
+    };
+  }
+
+  function resolveCategoryId(value, type = "expense") {
+    const normalizedType = type === "income" ? "income" : "expense";
+    const raw = String(value || "").trim();
+    const lower = raw.toLowerCase();
+    const direct = CATEGORIES[normalizedType].find((category) =>
+      category.id.toLowerCase() === lower || category.name === raw || category.mark === raw
+    );
+    if (direct) return direct.id;
+    return CATEGORY_ALIASES[normalizedType][lower]
+      || CATEGORY_ALIASES[normalizedType][raw]
+      || CATEGORIES[normalizedType].at(-1).id;
   }
 
   function readCloudCache() {
@@ -395,7 +437,8 @@
   }
 
   function dbGetAll() {
-    return runStoreRequest("readonly", (store) => store.getAll());
+    return runStoreRequest("readonly", (store) => store.getAll())
+      .then((items) => items.map(normalizeTransactionRecord));
   }
 
   function dbPut(transaction) {
@@ -1118,14 +1161,14 @@
     if (!Number.isFinite(amount) || amount <= 0) return null;
     const date = String(item.date || "");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
-    const category = getCategory(item.categoryId, item.type);
+    const category = getCategory(resolveCategoryId(item.categoryId || item.category, item.type), item.type);
     const account = ACCOUNTS.includes(item.account) ? item.account : "现金";
     const now = new Date().toISOString();
     return {
       id: String(item.id || createId()),
       type: item.type,
       amount,
-      categoryId: category ? category.id : CATEGORIES[item.type].slice(-1)[0].id,
+      categoryId: category ? category.id : resolveCategoryId(item.categoryId || item.category, item.type),
       account,
       date,
       note: String(item.note || "").slice(0, 80),
@@ -1338,7 +1381,7 @@
       window.location.reload();
     });
     try {
-      const registration = await navigator.serviceWorker.register("./sw.js");
+      const registration = await navigator.serviceWorker.register("./sw.js?v=1.3.5");
       if (registration.waiting) registration.waiting.postMessage({ type: "SKIP_WAITING" });
       registration.addEventListener("updatefound", () => {
         const worker = registration.installing;

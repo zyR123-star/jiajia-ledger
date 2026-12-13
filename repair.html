@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>修复佳嘉记账缓存</title>
+  <style>
+    body{margin:0;display:grid;min-height:100vh;place-items:center;padding:24px;background:#fff8fb;color:#41374e;font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+    main{width:min(100%,360px);padding:24px;border:1px solid #f0dce5;border-radius:18px;background:#fffefe;text-align:center;box-shadow:0 14px 40px rgba(113,69,96,.1)}
+    h1{margin:0 0 8px;font-size:20px} p{margin:0 0 18px;color:#83768c;font-size:13px}
+    a{display:block;padding:12px;border-radius:12px;background:#4f6ef7;color:#fff;text-decoration:none;font-weight:700}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>正在修复页面缓存</h1>
+    <p>只清理旧页面和 Service Worker，不会删除账单数据。</p>
+    <a id="retry" href="./">重新打开佳嘉记账</a>
+  </main>
+  <script>
+    (async () => {
+      const retry = document.getElementById("retry");
+      try {
+        if ("serviceWorker" in navigator) {
+          const registrations = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(registrations
+            .filter((item) => item.scope.includes("/jiajia-ledger/") || location.hostname === "127.0.0.1")
+            .map((item) => item.unregister()));
+        }
+        if ("caches" in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.filter((key) => key.startsWith("jiajia-ledger")).map((key) => caches.delete(key)));
+        }
+        location.replace(`./?repaired=${Date.now()}`);
+      } catch (error) {
+        retry.textContent = "自动修复失败，点击重新打开";
+        retry.href = `./?repaired=${Date.now()}`;
+      }
+    })();
+  </script>
+</body>
+</html>

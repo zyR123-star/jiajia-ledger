@@ -1,12 +1,12 @@
 /* 改动页面文件后同步提升 CACHE 版本，联网时会优先取新版本。 */
-const CACHE = "jiajia-ledger-v21";
+const CACHE = "jiajia-ledger-v22";
 const ASSETS = [
   "./",
   "./index.html",
-  "./styles.css",
-  "./app.js",
-  "./config.js",
-  "./cloud.js",
+  "./styles.css?v=1.3.5",
+  "./app.js?v=1.3.5",
+  "./config.js?v=1.3.5",
+  "./cloud.js?v=1.3.5",
   "./manifest.webmanifest",
   "./assets/icon.svg",
   "./assets/icon-180.png",

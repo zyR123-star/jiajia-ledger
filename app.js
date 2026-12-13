@@ -7,6 +7,7 @@
   const APP_VERSION = 2;
   const CLOUD_CACHE_KEY = "jiajia-visible-transactions-v1";
   const PROFILE_CACHE_KEY = "jiajia-cloud-profile-v1";
+  const PENDING_KEY = "jiajia-pending-ops-v1";
 
   const EXPENSE_CATEGORIES = [
     { id: "exp-food", name: "餐饮", mark: "餐", color: "#ff8fba", soft: "#fff0f6", ink: "#b75c83" },
@@ -76,6 +77,8 @@
     cloudBusy: false,
     cloudMessage: "",
     cloudMessageType: "",
+    pendingOps: readPendingOps(),
+    syncingPending: false,
     editingId: null,
     readOnly: false,
     saving: false,
@@ -129,7 +132,7 @@
           state.cloudOffline = true;
           state.profile = cachedProfile.profile;
           state.partner = cachedProfile.partner;
-          state.transactions = readCloudCache();
+          state.transactions = applyPendingTransactions(readCloudCache());
           state.cloudMessage = "暂时无法连接共享服务，正在显示缓存";
           state.cloudMessageType = "";
         }
@@ -259,8 +262,12 @@
     window.addEventListener("focus", () => {
       if (state.mode === "cloud") {
         refreshCloudProfile(false);
+        syncPendingOperations(false);
         refreshCloudTransactions(false);
       }
+    });
+    window.addEventListener("online", () => {
+      if (state.mode === "cloud") syncPendingOperations(true);
     });
     window.addEventListener("beforeunload", () => {
       window.clearInterval(syncTimer);
@@ -281,6 +288,7 @@
     state.cloudMessage = "";
     state.cloudMessageType = "";
     await refreshCloudTransactions(false);
+    await syncPendingOperations(false);
     startCloudSync();
     if (!silent) showToast(partner ? `已连接 ${PARTNER_LABEL}` : "共享账本已连接");
     renderAll();
@@ -290,7 +298,7 @@
     if (state.mode !== "cloud" || !state.cloudSession) return;
     try {
       const rows = await window.JiajiaCloud.listTransactions();
-      state.transactions = (rows || []).map(normalizeCloudTransaction);
+      state.transactions = applyPendingTransactions((rows || []).map(normalizeCloudTransaction));
       localStorage.setItem(CLOUD_CACHE_KEY, JSON.stringify(state.transactions));
       state.cloudOffline = false;
       if (notify) renderAll();
@@ -299,9 +307,45 @@
       console.warn("Cloud refresh failed", error);
       state.cloudOffline = true;
       const cached = readCloudCache();
-      if (cached.length) state.transactions = cached;
+      state.transactions = applyPendingTransactions(cached.length ? cached : state.transactions);
+      localStorage.setItem(CLOUD_CACHE_KEY, JSON.stringify(state.transactions));
       if (notify) showToast("当前离线，正在显示上次同步的账单");
       renderSettings();
+    }
+  }
+
+  async function syncPendingOperations(notify = false) {
+    if (state.mode !== "cloud" || !state.cloudSession || state.syncingPending || !state.pendingOps.length || !navigator.onLine) return 0;
+    state.syncingPending = true;
+    let synced = 0;
+    try {
+      for (const operation of [...state.pendingOps]) {
+        try {
+          if (operation.kind === "delete") {
+            await window.JiajiaCloud.deleteTransaction(operation.transaction.id);
+          } else {
+            await window.JiajiaCloud.saveTransaction(operation.transaction, { create: operation.create });
+          }
+          writePendingOps(state.pendingOps.filter((item) => item.id !== operation.id));
+          synced += 1;
+        } catch (error) {
+          if (isNetworkLikeError(error)) {
+            state.cloudOffline = true;
+            break;
+          }
+          console.warn("Pending operation sync failed", error);
+          break;
+        }
+      }
+      if (synced) {
+        state.cloudOffline = false;
+        await refreshCloudTransactions(false);
+        renderAll();
+        if (notify) showToast(`已同步 ${synced} 笔本机账单`);
+      }
+      return synced;
+    } finally {
+      state.syncingPending = false;
     }
   }
 
@@ -309,7 +353,7 @@
     window.clearInterval(syncTimer);
     syncTimer = window.setInterval(() => {
       refreshCloudProfile(false);
-      refreshCloudTransactions(false);
+      syncPendingOperations(false).then(() => refreshCloudTransactions(false));
     }, 15000);
   }
 
@@ -398,6 +442,45 @@
     } catch {
       return { profile: null, partner: null };
     }
+  }
+
+  function readPendingOps() {
+    try {
+      const value = JSON.parse(localStorage.getItem(PENDING_KEY) || "[]");
+      return Array.isArray(value) ? value : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writePendingOps(items) {
+    state.pendingOps = items;
+    localStorage.setItem(PENDING_KEY, JSON.stringify(items));
+  }
+
+  function enqueuePending(operation) {
+    const items = state.pendingOps.filter((item) => item.id !== operation.id);
+    items.push(operation);
+    writePendingOps(items);
+  }
+
+  function applyPendingTransactions(items) {
+    const merged = [...items];
+    state.pendingOps.forEach((operation) => {
+      const index = merged.findIndex((item) => item.id === operation.transaction?.id);
+      if (operation.kind === "delete") {
+        if (index >= 0) merged.splice(index, 1);
+        return;
+      }
+      if (index >= 0) merged[index] = operation.transaction;
+      else merged.push(operation.transaction);
+    });
+    return merged;
+  }
+
+  function isNetworkLikeError(error) {
+    const status = Number(error?.status || 0);
+    return !status || status === 429 || status >= 500;
   }
 
   function isAuthSessionError(error) {
@@ -628,16 +711,17 @@
 
   function renderSettings() {
     const cloud = state.mode === "cloud";
+    const pendingCount = state.pendingOps.length;
     elements.ledgerModeLabel.textContent = cloud ? "共享账本" : "本机账本";
     elements.syncModeLabel.textContent = cloud
-      ? (state.cloudOffline ? "离线缓存" : "自动同步")
+      ? (pendingCount ? "等待同步" : state.cloudOffline ? "离线缓存" : "自动同步")
       : "离线可用";
-    elements.recordSummary.textContent = `${state.transactions.length} 笔可见账单`;
+    elements.recordSummary.textContent = `${state.transactions.length} 笔可见账单${cloud && pendingCount ? ` · ${pendingCount} 笔待同步` : ""}`;
     renderCloudPanel();
     if (cloud) {
-      elements.storageSummary.textContent = state.cloudOffline
-        ? "联网后自动刷新；离线时仅浏览缓存"
-        : "私密账单不会进入对方设备";
+      elements.storageSummary.textContent = pendingCount
+        ? `${pendingCount} 笔已保存在本机，联网后自动补传`
+        : state.cloudOffline ? "联网后自动刷新；离线时仅浏览缓存" : "私密账单不会进入对方设备";
     } else {
       updateStorageSummary();
     }
@@ -840,6 +924,7 @@
 
       if (action === "refresh") {
         await refreshCloudProfile(false);
+        await syncPendingOperations(true);
         await refreshCloudTransactions(true);
         showToast("共享数据已刷新");
         return;
@@ -1008,6 +1093,8 @@
     if (state.readOnly || state.saving) return;
     state.saving = true;
     elements.saveButton.disabled = true;
+    let attemptedTransaction = null;
+    let attemptedCreate = false;
     try {
       const amount = Math.round(Number(elements.amountInput.value) * 100);
       const date = elements.dateInput.value;
@@ -1037,9 +1124,16 @@
         createdAt: existing ? existing.createdAt : now,
         updatedAt: now
       };
+      attemptedTransaction = transaction;
 
       if (state.mode === "cloud") {
-        await window.JiajiaCloud.saveTransaction(transaction, { create: !existing });
+        const pendingNew = state.pendingOps.some((operation) =>
+          operation.kind === "upsert"
+          && operation.create
+          && operation.transaction?.id === transaction.id
+        );
+        attemptedCreate = !existing || pendingNew;
+        await window.JiajiaCloud.saveTransaction(transaction, { create: attemptedCreate });
         await refreshCloudTransactions(false);
       } else {
         await dbPut(transaction);
@@ -1053,7 +1147,26 @@
       showToast(existing ? "账单已更新" : `${state.draftType === "expense" ? "支出" : "收入"}已记下${range}`);
     } catch (error) {
       console.error(error);
-      showToast(state.mode === "cloud" ? "保存失败，请检查网络后重试" : "保存失败，请再试一次");
+      if (state.mode === "cloud" && attemptedTransaction && isNetworkLikeError(error)) {
+        const queued = {
+          ...attemptedTransaction,
+          ownerId: attemptedTransaction.ownerId || currentUserId()
+        };
+        enqueuePending({
+          id: `tx:${queued.id}`,
+          kind: "upsert",
+          create: attemptedCreate,
+          transaction: queued
+        });
+        state.transactions = applyPendingTransactions(state.transactions);
+        localStorage.setItem(CLOUD_CACHE_KEY, JSON.stringify(state.transactions));
+        state.month = startOfMonth(new Date(`${queued.date}T00:00:00`));
+        closeSheet(true);
+        renderAll();
+        showToast("网络不可用，已先保存到本机，联网后自动同步");
+      } else {
+        showToast(state.mode === "cloud" ? "保存失败，请检查网络后重试" : "保存失败，请再试一次");
+      }
     } finally {
       state.saving = false;
       elements.saveButton.disabled = false;
@@ -1079,7 +1192,20 @@
       showToast("账单已删除");
     } catch (error) {
       console.error(error);
-      showToast(state.mode === "cloud" ? "删除失败，请检查网络后重试" : "删除失败，请再试一次");
+      if (state.mode === "cloud" && isNetworkLikeError(error)) {
+        enqueuePending({
+          id: `tx:${item.id}`,
+          kind: "delete",
+          transaction: { id: item.id }
+        });
+        state.transactions = applyPendingTransactions(state.transactions);
+        localStorage.setItem(CLOUD_CACHE_KEY, JSON.stringify(state.transactions));
+        closeSheet();
+        renderAll();
+        showToast("网络不可用，删除已排队，联网后自动同步");
+      } else {
+        showToast(state.mode === "cloud" ? "删除失败，请检查网络后重试" : "删除失败，请再试一次");
+      }
     }
   }
 
@@ -1381,7 +1507,7 @@
       window.location.reload();
     });
     try {
-      const registration = await navigator.serviceWorker.register("./sw.js?v=1.3.5");
+      const registration = await navigator.serviceWorker.register("./sw.js?v=1.3.6");
       if (registration.waiting) registration.waiting.postMessage({ type: "SKIP_WAITING" });
       registration.addEventListener("updatefound", () => {
         const worker = registration.installing;
